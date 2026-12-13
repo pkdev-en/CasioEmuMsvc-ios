@@ -11,6 +11,8 @@
 #elif defined(__ANDROID__)
 #include <jni.h>
 #include <SDL_system.h>
+#elif defined(__IOS__)
+#include "Ext/IOSMedia.h"
 #endif
 #include <filesystem>
 #include <fstream>
@@ -545,9 +547,65 @@ namespace casioemu {
 
 #elif defined(__IOS__)
 
-			throw std::runtime_error(
-				"Online model service is not available on iOS yet."
+			std::vector<std::string> ios_headers{
+				"Accept: application/json, application/vnd.webcalcemu.model-encrypted",
+				"Content-Type: application/json",
+				"X-CasioEmu-Key-Id: " +
+					std::string(CASIOEMU_ONLINE_BUILD_KEY_ID),
+				"X-CasioEmu-Timestamp: " + timestamp,
+				"X-CasioEmu-Nonce: " + nonce,
+				"X-CasioEmu-Signature: " +
+					OnlineBase64UrlEncode(
+						build_signature.data(),
+						build_signature.size()
+					)
+			};
+
+			if (!token.empty())
+				ios_headers.push_back(
+					"Authorization: Bearer " + token
+				);
+
+			if (!device_signature.empty())
+				ios_headers.push_back(
+					"X-CasioEmu-Device-Signature: " +
+					device_signature
+				);
+
+			std::vector<const char*> ios_header_ptrs;
+			for (const auto& header : ios_headers)
+				ios_header_ptrs.push_back(header.c_str());
+
+			HttpResponse result;
+
+			const int status =
+				iosOnlineApiRequest(
+					url.c_str(),
+					body.data(),
+					body.size(),
+					user_agent.c_str(),
+					ios_header_ptrs.data(),
+					ios_header_ptrs.size(),
+					&result.content_type,
+					&result.server_key_id,
+					&result.server_timestamp,
+					&result.server_signature,
+					&result.body
+				);
+
+			if (status < 0)
+				throw std::runtime_error(
+					"iOS online HTTP request failed."
+				);
+
+			result.status = static_cast<unsigned long>(status);
+
+			VerifyServerResponse(
+				result,
+				canonical
 			);
+
+			return result;
 
 #else
 

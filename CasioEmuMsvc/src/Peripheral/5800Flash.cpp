@@ -2,6 +2,7 @@
 #include "Chipset/MMU.hpp"
 #include "Chipset/Chipset.hpp"
 #include "Emulator.hpp"
+#include "Ext/PeriodicTask.h"
 #include <algorithm>
 #include <fstream>
 #include <cstring>
@@ -15,10 +16,7 @@ namespace casioemu {
 		MMURegion flash;
 		int flash_mode = 0;
 
-		static Uint32 SaveRamCallback(Uint32 interval, void* param) {
-			static_cast<Flash2*>(param)->SaveFlashData();
-			return interval;
-		}
+		PeriodicTask save_task;
 		Flash2(Emulator& emu) : casioemu::Peripheral(emu) {}
 
 		void Initialise() override {
@@ -78,9 +76,9 @@ namespace casioemu {
 						break;
 					case 6:
 						if (fo == 0)
-							memset(&flash->emulator.chipset.flash_data[fo], 0xff, 0x7fff);
+							memset(&flash->emulator.chipset.flash_data[fo], 0xff, 0x8000);
 						if (fo == 0x20000 || fo == 0x30000)
-							memset(&flash->emulator.chipset.flash_data[fo], 0xff, 0xffff);
+							memset(&flash->emulator.chipset.flash_data[fo], 0xff, 0x10000);
 						return;
 					case 7:
 						if (fo == 0xaaa && data == 0xaa) {
@@ -98,20 +96,28 @@ namespace casioemu {
 				emulator);
 
 #ifndef CASIOEMU_DISABLE_RAM_IMAGE
-			SDL_AddTimer(SAVE_INTERVAL_MS, SaveRamCallback, this);
+			save_task.Start(SAVE_INTERVAL_MS, [this] { SaveFlashData(); });
 #endif
 		}
 
 		void Uninitialise() override {
-#ifndef CASIOEMU_DISABLE_RAM_IMAGE
+			save_task.Stop();
+			Persist();
+		}
+
+		void Persist() override {
 			SaveFlashData();
-#endif
 		}
 
 		void SaveFlashData() {
 #ifndef CASIOEMU_DISABLE_RAM_IMAGE
 			try {
-				emulator.WriteModelSessionResource(FLASH_SAVE_PATH, emulator.chipset.flash_data);
+				std::remove_reference_t<decltype(emulator.chipset.flash_data)> copy;
+				{
+					const std::lock_guard execution_lock(emulator.access_mx);
+					copy = emulator.chipset.flash_data;
+				}
+				emulator.WriteModelSessionResource(FLASH_SAVE_PATH, copy);
 				logger::Info("[Flash2] Flash data saved to flash.dmp\n");
 			}
 			catch (...) {

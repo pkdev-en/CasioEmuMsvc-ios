@@ -267,4 +267,66 @@ extern "C" int iosHttpPost(const char* url, const char* contentType, const char*
     return status;
 }
 
+extern "C" int iosOnlineApiRequest(const char* url, const char* body, size_t body_length,
+                                   const char* user_agent, const char* const* headers, size_t header_count,
+                                   std::string* out_content_type, std::string* out_server_key_id,
+                                   std::string* out_server_timestamp, std::string* out_server_signature,
+                                   std::vector<std::uint8_t>* out_body) {
+    if (!url || !body) return -1;
+    NSURL* nsUrl = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+    if (!nsUrl) return -1;
+    const NSTimeInterval timeout = 30;
+
+    NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:nsUrl
+                                                           cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                       timeoutInterval:timeout];
+    request.HTTPMethod = @"POST";
+    request.HTTPBody = [NSData dataWithBytes:body length:body_length];
+    if (user_agent) [request setValue:[NSString stringWithUTF8String:user_agent] forHTTPHeaderField:@"User-Agent"];
+
+    // Each entry is "Name: Value" (no CRLF), matching the curl_slist_append() calls on
+    // desktop and the android_headers vector on Android.
+    for (size_t i = 0; i < header_count; ++i) {
+        if (!headers[i]) continue;
+        NSString* line = [NSString stringWithUTF8String:headers[i]];
+        NSRange colon = [line rangeOfString:@": "];
+        if (colon.location == NSNotFound) continue;
+        NSString* name = [line substringToIndex:colon.location];
+        NSString* value = [line substringFromIndex:colon.location + colon.length];
+        [request setValue:value forHTTPHeaderField:name];
+    }
+
+    __block int status = -1;
+    __block NSData* resultData = nil;
+    __block NSHTTPURLResponse* httpResponse = nil;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    NSURLSessionDataTask* task = [[NSURLSession sharedSession] dataTaskWithRequest:request
+        completionHandler:^(NSData* _Nullable data, NSURLResponse* _Nullable response, NSError* _Nullable error) {
+            if (!error && [response isKindOfClass:[NSHTTPURLResponse class]]) {
+                httpResponse = (NSHTTPURLResponse*)response;
+                status = (int)httpResponse.statusCode;
+                resultData = data;
+            }
+            dispatch_semaphore_signal(done);
+        }];
+    [task resume];
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout + 5) * NSEC_PER_SEC)) != 0) {
+        [task cancel];
+        return -1;
+    }
+    if (status < 0) return -1;
+
+    // -valueForHTTPHeaderField: does a case-insensitive lookup, same as the lower-cased
+    // comparisons CurlHeader() does on desktop.
+    if (out_content_type) out_content_type->assign([[httpResponse valueForHTTPHeaderField:@"Content-Type"] ?: @"" UTF8String]);
+    if (out_server_key_id) out_server_key_id->assign([[httpResponse valueForHTTPHeaderField:@"X-CasioEmu-Server-Key-Id"] ?: @"" UTF8String]);
+    if (out_server_timestamp) out_server_timestamp->assign([[httpResponse valueForHTTPHeaderField:@"X-CasioEmu-Server-Timestamp"] ?: @"" UTF8String]);
+    if (out_server_signature) out_server_signature->assign([[httpResponse valueForHTTPHeaderField:@"X-CasioEmu-Server-Signature"] ?: @"" UTF8String]);
+    if (out_body) {
+        out_body->clear();
+        if (resultData) out_body->assign((const std::uint8_t*)resultData.bytes, (const std::uint8_t*)resultData.bytes + resultData.length);
+    }
+    return status;
+}
+
 #endif // TARGET_OS_IPHONE

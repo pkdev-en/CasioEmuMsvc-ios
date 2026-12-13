@@ -238,11 +238,11 @@ namespace casioemu {
 	Uint32 DelayedReleaseCallback(Uint32 interval, void* param) {
 		auto* p = static_cast<DelayedReleaseParam*>(param);
 		p->keyboard->ExecuteDelayedRelease(p->button_index);
-		delete p;
 		return 0; // Don't run again
 	}
 
 	void Keyboard::ExecuteDelayedRelease(size_t button_index) {
+		const std::lock_guard execution_lock(emulator.access_mx);
 		if (button_index >= std::size(buttons)) return;
 		auto& button = buttons[button_index];
 		button.releaseTimer = 0; // timer fired
@@ -271,7 +271,10 @@ namespace casioemu {
 				return false; // Timer already running
 			}
 			size_t button_index = &button - buttons;
-			auto* param = new DelayedReleaseParam{this, button_index};
+			// Static storage: nothing to free while the timer thread may still hold it.
+			static DelayedReleaseParam params[BUTTON_SLOT_COUNT];
+			auto* param = &params[button_index];
+			*param = {this, button_index};
 			button.releaseParam = param;
 			button.releaseTimer = SDL_AddTimer(min_press_ms - elapsed, DelayedReleaseCallback, param);
 			return false; // Not released yet
@@ -849,10 +852,7 @@ namespace casioemu {
 			if (button.releaseTimer != 0) {
 				SDL_RemoveTimer(button.releaseTimer);
 				button.releaseTimer = 0;
-				if (button.releaseParam) {
-					delete button.releaseParam;
-					button.releaseParam = nullptr;
-				}
+				button.releaseParam = nullptr;
 			}
 		}
 	}
@@ -984,10 +984,7 @@ namespace casioemu {
 		if (button.releaseTimer != 0) {
 			SDL_RemoveTimer(button.releaseTimer);
 			button.releaseTimer = 0;
-			if (button.releaseParam) {
-				delete button.releaseParam;
 				button.releaseParam = nullptr;
-			}
 		}
 		// SDL_Log("PressButton: code %02X, stick %d, fingerId %lld, current button fingerId %lld", button.code, stick, fingerId, button.pressingFingerId);
 

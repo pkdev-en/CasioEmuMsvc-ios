@@ -66,10 +66,11 @@ android {
     
     signingConfigs {
         release {
-            storeFile file("hieuxyz.keystore")
-            storePassword "hieuxyz"
-            keyAlias "hieuxyz"
-            keyPassword "hieuxyz"
+            // TODO: rotate the committed key, set these variables, then delete the fallbacks.
+            storeFile file(System.getenv('CASIOEMU_KEYSTORE_FILE') ?: "hieuxyz.keystore")
+            storePassword System.getenv('CASIOEMU_KEYSTORE_PASSWORD') ?: "hieuxyz"
+            keyAlias System.getenv('CASIOEMU_KEY_ALIAS') ?: "hieuxyz"
+            keyPassword System.getenv('CASIOEMU_KEY_PASSWORD') ?: "hieuxyz"
         }
     }
 

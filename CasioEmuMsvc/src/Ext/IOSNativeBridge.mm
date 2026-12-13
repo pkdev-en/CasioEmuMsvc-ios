@@ -213,9 +213,13 @@ float getSafeRight() {
 }
 
 - (void)openFolderDialog {
+    [self presentFolderPickerForOpen:YES];
+}
+
+- (void)presentFolderPickerForOpen:(BOOL)openMode {
     dispatch_async(dispatch_get_main_queue(), ^{
         // kUTTypeFolder was deprecated in iOS 14 and removed in iOS 16+.
-        self.isOpenMode = YES; // Track intent: open
+        self.isOpenMode = openMode;
         UIDocumentPickerViewController *picker;
         picker = [[UIDocumentPickerViewController alloc]
             initForOpeningContentTypes:@[UTTypeFolder]];
@@ -226,8 +230,7 @@ float getSafeRight() {
 
 - (void)saveFolderDialog {
     // iOS doesn't distinguish between open/save folder, just open a folder picker
-    self.isOpenMode = NO; // Track intent: save
-    [self openFolderDialog];
+    [self presentFolderPickerForOpen:NO];
 }
 
 #pragma mark - UIDocumentPickerDelegate
@@ -508,6 +511,12 @@ static NSString *WebClipPercentEncode(NSString *raw) {
     return encoded ?: @"";
 }
 
+static NSString *XMLEscape(NSString *value) {
+    value = [value stringByReplacingOccurrencesOfString:@"&" withString:@"&amp;"];
+    value = [value stringByReplacingOccurrencesOfString:@"<" withString:@"&lt;"];
+    return [value stringByReplacingOccurrencesOfString:@">" withString:@"&gt;"];
+}
+
 bool presentCreateHomeScreenWebClip(const char* modelIdentifier, const char* shortcutName) {
     if (!modelIdentifier || modelIdentifier[0] == '\0') {
         NSLog(@"[WebClip] Missing model identifier.");
@@ -598,8 +607,8 @@ bool presentCreateHomeScreenWebClip(const char* modelIdentifier, const char* sho
         "  <false/>\n"
         "</dict>\n"
         "</plist>\n",
-        profileIdentifier, clipUUID, label, label, targetURL,
-        label, label, profileIdentifier, profileUUID];
+        profileIdentifier, clipUUID, XMLEscape(label), XMLEscape(label), targetURL,
+        XMLEscape(label), XMLEscape(label), profileIdentifier, profileUUID];
 
     NSData *plistData = [plist dataUsingEncoding:NSUTF8StringEncoding];
     if (!plistData) {

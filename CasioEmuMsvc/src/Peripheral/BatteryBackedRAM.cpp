@@ -1,5 +1,6 @@
 #include "BatteryBackedRAM.hpp"
 #include "Emulator.hpp"
+#include "Ext/PeriodicTask.h"
 #include "MMURegion.hpp"
 #include "Peripheral.hpp"
 #include "Ui.hpp"
@@ -31,21 +32,26 @@ namespace casioemu {
 		size_t ram_size{};
 		bool ram_file_requested{};
 
-		SDL_TimerID save_timer_id{};
+		PeriodicTask save_task;
 
 	public:
 		using Peripheral::Peripheral;
 
-		// 定时器回调函数
-		static Uint32 SaveRamCallback(Uint32 interval, void* param) {
-			static_cast<BatteryBackedRAM*>(param)->SaveRAMImage();
-			return interval; // 继续触发定时器
-		}
 
 		void Initialise() override;
 		void Uninitialise() override;
 		void SaveRAMImage();
 		void LoadRAMImage();
+		void Persist() override {
+#ifndef CASIOEMU_DISABLE_RAM_IMAGE
+			if (emulator.hardware_id != HW_SOLARII)
+				SaveRAMImage();
+#endif
+		}
+		std::vector<std::uint8_t> CopyRam(const uint8_t* data, size_t size) {
+			const std::lock_guard execution_lock(emulator.access_mx);
+			return {data, data + size};
+		}
 
 		void* GetRam() override { return ram_buffer; }
 		void* GetPRam() override { return pram_buffer; }
@@ -142,14 +148,14 @@ namespace casioemu {
 
 #ifndef CASIOEMU_DISABLE_RAM_IMAGE
 		if (emulator.hardware_id != HW_SOLARII)
-			save_timer_id = SDL_AddTimer(SAVE_INTERVAL_MS, SaveRamCallback, this);
+			save_task.Start(SAVE_INTERVAL_MS, [this] { SaveRAMImage(); });
 #endif
 		n_ram_buffer = (char*)ram_buffer;
 	}
 
 	void BatteryBackedRAM::SaveRAMImage() {
 		try {
-			emulator.WriteModelSessionResource("ram.dmp", std::vector<std::uint8_t>(ram_buffer, ram_buffer + ram_size));
+			emulator.WriteModelSessionResource("ram.dmp", CopyRam(ram_buffer, ram_size));
 			logger::Info("[BatteryBackedRAM][Info] RAM image saved to ram.dmp\n");
 		}
 		catch (...) {
@@ -158,7 +164,7 @@ namespace casioemu {
 
 		if (pram_buffer) {
 			try {
-				emulator.WriteModelSessionResource("pram.dmp", std::vector<std::uint8_t>(pram_buffer, pram_buffer + 0x8000));
+				emulator.WriteModelSessionResource("pram.dmp", CopyRam(pram_buffer, 0x8000));
 				logger::Info("[BatteryBackedRAM][Info] PRAM image saved to pram.dmp\n");
 			}
 			catch (...) {
@@ -191,10 +197,8 @@ namespace casioemu {
 
 	void BatteryBackedRAM::Uninitialise() {
 #ifndef CASIOEMU_DISABLE_RAM_IMAGE
-		if (emulator.hardware_id != HW_SOLARII)
-			SaveRAMImage();
-		if (save_timer_id)
-			SDL_RemoveTimer(save_timer_id);
+		save_task.Stop();
+		Persist();
 #endif
 		delete[] ram_buffer;
 		delete[] pram_buffer;

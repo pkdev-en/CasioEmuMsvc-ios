@@ -1,4 +1,7 @@
 #include "Snapshot.h"
+#include "Ext/AtomicFile.h"
+#include <map>
+#include <set>
 #include "Compress.h"
 #include "Chipset/Chipset.hpp"
 #include "Emulator.hpp"
@@ -276,28 +279,34 @@ void SnapshotManager::LoadSnapshot(casioemu::Emulator& emu, uint32_t id) {
     emu.SetPaused(wasPaused);
 }
 
+void SnapshotManager::WriteNodesAtomic(const std::filesystem::path& path, const std::vector<SnapshotNode>& nodes) {
+    std::ostringstream buffer(std::ios::binary);
+    WriteNodes(buffer, nodes);
+    const auto data = buffer.str();
+    if (!casioemu::WriteFileAtomic(path, data.data(), data.size()))
+        throw std::runtime_error("Cannot write file: " + path.string());
+}
+
 void SnapshotManager::ExportNode(const std::filesystem::path& path, uint32_t id) const {
     auto it = std::find_if(Nodes.begin(), Nodes.end(),
         [id](const SnapshotNode& n) { return n.Id == id; });
     if (it == Nodes.end())
         throw std::runtime_error("Snapshot not found: " + std::to_string(id));
 
-    std::ofstream fs(path, std::ios::binary);
-    if (!fs) throw std::runtime_error("Cannot open file for writing: " + path.string());
-    WriteNodes(fs, { *it });
+    WriteNodesAtomic(path, { *it });
 }
 
 void SnapshotManager::ExportAll(const std::filesystem::path& path) const {
-    std::ofstream fs(path, std::ios::binary);
-    if (!fs) throw std::runtime_error("Cannot open file for writing: " + path.string());
-    WriteNodes(fs, Nodes);
+    WriteNodesAtomic(path, Nodes);
 }
 
 std::vector<SnapshotNode> SnapshotManager::CollectSubtree(uint32_t rootId) const {
     std::vector<SnapshotNode> result;
     std::vector<uint32_t> toVisit = { rootId };
+    std::set<uint32_t> visited;
     while (!toVisit.empty()) {
         uint32_t cur = toVisit.back(); toVisit.pop_back();
+        if (!visited.insert(cur).second) continue;
         for (const auto& n : Nodes) {
             if (n.Id == cur) result.push_back(n);
             if (n.ParentId == cur && n.Id != cur) toVisit.push_back(n.Id);
@@ -308,25 +317,35 @@ std::vector<SnapshotNode> SnapshotManager::CollectSubtree(uint32_t rootId) const
 
 void SnapshotManager::ExportSubtree(const std::filesystem::path& path, uint32_t rootId) const {
     auto subtree = CollectSubtree(rootId);
-    std::ofstream fs(path, std::ios::binary);
-    if (!fs) throw std::runtime_error("Cannot open file for writing: " + path.string());
-    WriteNodes(fs, subtree);
+    WriteNodesAtomic(path, subtree);
 }
 
 void SnapshotManager::ImportFromFile(const std::filesystem::path& path) {
     std::ifstream fs(path, std::ios::binary);
     if (!fs) throw std::runtime_error("Cannot open snapshot file: " + path.string());
     auto nodes = ReadNodes(fs);
-    // Re-map Ids to avoid collisions
+    // Re-map Ids to avoid collisions. Build the whole map first: new Ids may
+    // overlap old ones, so rewriting in place would rewire unrelated nodes.
+    std::map<uint32_t, uint32_t> ids;
+    for (const auto& n : nodes) ids[n.Id] = m_NextId++;
+    std::map<uint32_t, uint32_t> parents;
     for (auto& n : nodes) {
-        uint32_t newId = m_NextId++;
-        // Update children's parentId
-        for (auto& m : nodes) {
-            if (m.ParentId == n.Id) m.ParentId = newId;
-        }
-        n.Id = newId;
-        Nodes.push_back(std::move(n));
+        n.Id = ids[n.Id];
+        const auto parent = ids.find(n.ParentId);
+        n.ParentId = parent == ids.end() ? 0 : parent->second; // parent not in file: root
+        parents[n.Id] = n.ParentId;
     }
+    // Break parent cycles from damaged files.
+    for (auto& n : nodes) {
+        std::set<uint32_t> seen{n.Id};
+        for (uint32_t p = n.ParentId; p != 0; p = parents[p]) {
+            if (!seen.insert(p).second) {
+                n.ParentId = parents[n.Id] = 0;
+                break;
+            }
+        }
+    }
+    for (auto& n : nodes) Nodes.push_back(std::move(n));
     FlushAutoSave();
 }
 
@@ -376,7 +395,5 @@ void SnapshotManager::FlushAutoSave() const {
     const auto parentPath = m_AutoSavePath.parent_path();
     if (!parentPath.empty()) std::filesystem::create_directories(parentPath);
 
-    std::ofstream fs(m_AutoSavePath, std::ios::binary);
-    if (!fs) throw std::runtime_error("Cannot open file for writing: " + m_AutoSavePath.string());
-    WriteNodes(fs, Nodes);
+    WriteNodesAtomic(m_AutoSavePath, Nodes);
 }

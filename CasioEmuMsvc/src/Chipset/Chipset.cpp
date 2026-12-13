@@ -213,17 +213,28 @@ namespace casioemu {
 	#ifdef CASIOEMU_DISABLE_RAM_IMAGE
 		return;
 	#else
-		const std::lock_guard lock(eps_ram_save_mutex);
-		if (!epscpu)
-			return;
 		try {
-			emulator.WriteModelSessionResource("ram.dmp", epscpu->ExportRam());
+			std::vector<std::uint8_t> ram;
+			{
+				const std::lock_guard execution_lock(emulator.access_mx);
+				if (!epscpu)
+					return;
+				ram = epscpu->ExportRam();
+			}
+			const std::lock_guard lock(eps_ram_save_mutex);
+			emulator.WriteModelSessionResource("ram.dmp", ram);
 			logger::Info("[EPS][Info] RAM image saved to ram.dmp\n");
 		}
 		catch (const std::exception& error) {
 			logger::Info("[EPS][Warn] Failed to save RAM image: %s\n", error.what());
 		}
 	#endif
+	}
+
+	void Chipset::FlushPersistentState() {
+		PersistEpsRam();
+		for (auto* peripheral : peripherals)
+			peripheral->Persist();
 	}
 
 	bool Chipset::ReloadRom(std::string& error) {
@@ -1327,6 +1338,8 @@ namespace casioemu {
 			peripheral->UIEvent(event);
 	}
 
+	constexpr uint32_t kChipsetStateTag = 0x43530001;
+
 	void Chipset::SaveStateAll(std::ostream& os) {
 		const std::lock_guard execution_lock(emulator.access_mx);
 		if (emulator.hardware_id == HW_TI_MATH_PRINT) {
@@ -1356,21 +1369,22 @@ namespace casioemu {
 		Binary::Write(os, cpu.reg_sp);
 		Binary::Write(os, cpu.reg_ea);
 		Binary::Write(os, cpu.reg_dsr);
+		// Appended after the original layout so older snapshots still load.
+		if (emulator.hardware_id != HW_TI_MATH_PRINT) {
+			Binary::Write(os, kChipsetStateTag);
+			TransferTiState([&](auto&... fields) { (Binary::Write(os, fields), ...); });
+		}
 	}
 
 	void Chipset::LoadStateAll(std::istream& is) {
 		const std::lock_guard execution_lock(emulator.access_mx);
 		// TI peripherals restore independently. Keep a complete rollback image so
 		// a later validation failure cannot leave the CPU and LCD at different times.
-		if (emulator.hardware_id != HW_TI_MATH_PRINT && !t4x) {
-			LoadStateUnchecked(is);
-			return;
-		}
 		std::ostringstream backup(std::ios::binary);
 		SaveStateAll(backup);
 		try {
 			LoadStateUnchecked(is);
-			if (!is) throw std::runtime_error("Truncated TI snapshot");
+			if (!is) throw std::runtime_error("Truncated or invalid snapshot");
 		}
 		catch (...) {
 			std::istringstream restore(backup.str(), std::ios::binary);
@@ -1379,32 +1393,39 @@ namespace casioemu {
 		}
 	}
 
+	void Chipset::ReadChipsetState(std::istream& is) {
+		const auto read_bool = [&](bool& value) {
+			uint8_t byte = 0;
+			Binary::Read(is, byte);
+			if (!is || byte > 1) throw std::runtime_error("Invalid boolean state");
+			value = byte != 0;
+		};
+		const auto read_field = [&](auto& field) {
+			using T = std::remove_reference_t<decltype(field)>;
+			if constexpr (std::is_same_v<T, bool>) read_bool(field);
+			else if constexpr (std::is_array_v<T> && std::is_same_v<std::remove_extent_t<T>, bool>)
+				for (auto& value : field) read_bool(value);
+			else Binary::Read(is, field);
+		};
+		TransferTiState([&](auto&... fields) { (read_field(fields), ...); });
+		// CASIO reset leaves older interrupts flagged and allows other dividers,
+		// so only SmartView can check the counter and divider.
+		if (!is || run_mode < RM_STOP || run_mode > RM_HALT_H ||
+			(emulator.hardware_id == HW_TI_MATH_PRINT &&
+				(pending_interrupt_count != std::count(std::begin(interrupts_active), std::end(interrupts_active), true) ||
+				ClockDiv < 1 || ClockDiv > 32 || (ClockDiv & (ClockDiv - 1)))))
+			throw std::runtime_error("Invalid chipset state");
+		// Loading state must not raise new requests through SetEnabled().
+		for (size_t i = 0; i < EffectiveMICount; ++i)
+			MaskableInterrupts[i].enabled = data_int_mask & (uint64_t{1} << (i + 1));
+	}
+
 	void Chipset::LoadStateUnchecked(std::istream& is) {
 		if (emulator.hardware_id == HW_TI_MATH_PRINT) {
 			uint32_t version = 0;
 			Binary::Read(is, version);
 			if (!is || version != 0x53560002) throw std::runtime_error("Unsupported SmartView snapshot version");
-			const auto read_bool = [&](bool& value) {
-				uint8_t byte = 0;
-				Binary::Read(is, byte);
-				if (!is || byte > 1) throw std::runtime_error("Invalid SmartView boolean state");
-				value = byte != 0;
-			};
-			const auto read_field = [&](auto& field) {
-				using T = std::remove_reference_t<decltype(field)>;
-				if constexpr (std::is_same_v<T, bool>) read_bool(field);
-				else if constexpr (std::is_array_v<T> && std::is_same_v<std::remove_extent_t<T>, bool>)
-					for (auto& value : field) read_bool(value);
-				else Binary::Read(is, field);
-			};
-			TransferTiState([&](auto&... fields) { (read_field(fields), ...); });
-			if (!is || run_mode < RM_STOP || run_mode > RM_HALT_H ||
-				pending_interrupt_count != std::count(std::begin(interrupts_active), std::end(interrupts_active), true) ||
-				ClockDiv < 1 || ClockDiv > 32 || (ClockDiv & (ClockDiv - 1)))
-				throw std::runtime_error("Invalid SmartView chipset state");
-			// Loading state must not raise new requests through SetEnabled().
-			for (size_t i = 0; i < EffectiveMICount; ++i)
-				MaskableInterrupts[i].enabled = data_int_mask & (uint64_t{1} << (i + 1));
+			ReadChipsetState(is);
 		}
 		if (t4x) {
 			t4x->LoadState(is);
@@ -1429,5 +1450,12 @@ namespace casioemu {
 		Binary::Read(is, cpu.reg_sp);
 		Binary::Read(is, cpu.reg_ea);
 		Binary::Read(is, cpu.reg_dsr);
+		if (emulator.hardware_id != HW_TI_MATH_PRINT && is && is.peek() != std::char_traits<char>::eof()) {
+			uint32_t tag = 0;
+			Binary::Read(is, tag);
+			if (tag != kChipsetStateTag)
+				throw std::runtime_error("Unknown chipset state block");
+			ReadChipsetState(is);
+		}
 	}
 } // namespace casioemu

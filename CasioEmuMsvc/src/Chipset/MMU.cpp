@@ -41,6 +41,13 @@ namespace casioemu {
 	}
 
 	uint16_t MMU::ReadCode(size_t offset) {
+		// A truncated or odd-sized ROM must not be read past its end.
+		auto rom_word = [this](size_t at) -> uint16_t {
+			const size_t size = emulator.chipset.rom_data.size();
+			if (at >= size || size - at < sizeof(uint16_t))
+				return 0xFFFF;
+			return le_read(emulator.chipset.rom_data[at]);
+		};
 		// if (offset >= (1 << 20))
 		//	PANIC("offset doesn't fit 20 bits\n");
 		// if (offset & 1)
@@ -55,13 +62,12 @@ namespace casioemu {
 		// }
 		//  Read from rom data?
 
-		auto rom = emulator.chipset.rom_data.data();
 		auto rom_size = emulator.chipset.rom_data.size();
 		switch (emulator.hardware_id) {
 		case HW_ES_PLUS:
 		case HW_SOLARII:
 			if (offset < rom_size)
-				return le_read(rom[offset]);
+				return rom_word(offset);
 			else
 				return 0;
 		case HW_TI_MATH_PRINT:
@@ -70,9 +76,9 @@ namespace casioemu {
 				segment_index = 0;
 			if (segment_index < 4) {
 				if (emulator.chipset.remap)
-					return le_read(rom[offset + ((segment_index == 0 && segment_offset < 0x200) ? 0xFE00 : 0)]);
+					return rom_word(offset + ((segment_index == 0 && segment_offset < 0x200) ? 0xFE00 : 0));
 				else
-					return (segment_index == 0 && segment_offset >= 0xFE00) ? 0xFFFF : le_read(rom[offset]);
+					return (segment_index == 0 && segment_offset >= 0xFE00) ? 0xFFFF : rom_word(offset);
 			}
 			return 0;
 		case HW_CLASSWIZ_II: {
@@ -89,11 +95,11 @@ namespace casioemu {
 			// In particular, segments 6/E have no backing in a 0x60000-byte ROM.
 			if (offset >= rom_size || rom_size - offset < sizeof(uint16_t))
 				return 0xFFFF;
-			return le_read(rom[offset]);
+			return rom_word(offset);
 		}
 		case HW_FX_5800P:
 			if (segment_index < 2)
-				return le_read(rom[offset]);
+				return rom_word(offset);
 			if (segment_index >= 8)
 				return le_read(emulator.chipset.flash_data[offset & 0x7ffff]);
 			return 0xFFFF;

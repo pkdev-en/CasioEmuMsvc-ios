@@ -601,6 +601,27 @@ namespace UIHelpers {
 }
 
 
+void gui_reset() {
+#ifndef CASIOEMU_CORE_WEB
+	for (auto* win : windows)
+		delete win;
+	windows.clear();
+	code_viewer = nullptr;
+	injector = nullptr;
+	membp = nullptr;
+	g_labels.clear();
+	ImGui_ImplSDLRenderer2_Shutdown();
+	ImGui_ImplSDL2_Shutdown();
+	ImGui::DestroyContext();
+#ifndef SINGLE_WINDOW
+	SDL_DestroyRenderer(renderer);
+	SDL_DestroyWindow(window);
+#endif
+	renderer = nullptr;
+	window = nullptr;
+#endif
+}
+
 void gui_cleanup() {
 #ifndef CASIOEMU_CORE_WEB
 #if !defined(__ANDROID__) && !defined(__IOS__)

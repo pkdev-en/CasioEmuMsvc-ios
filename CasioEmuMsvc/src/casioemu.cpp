@@ -7,6 +7,9 @@
 #include "Gui/PopUpDisplay.h"
 
 #include "Emulator.hpp"
+#ifdef __ANDROID__
+#include "Ext/SysDialog.h"
+#endif
 #include "Localization.h"
 #include "Logger.hpp"
 #include "SDL_events.h"
@@ -584,8 +587,8 @@ int main(int argc, char* argv[]) {
 		});
 #endif
 	auto frame_event = SDL_RegisterEvents(1);
-	bool busy = false;
-	bool running = true;
+	std::atomic<bool> busy = false;
+	std::atomic<bool> running = true;
 #if !defined(__ANDROID__) && !defined(__IOS__)
 	// See the SDL_Delay branch below: SDL_RENDERER_PRESENTVSYNC is only
 	// requested on the first tier of Emulator.cpp's renderer fallback
@@ -648,6 +651,14 @@ int main(int argc, char* argv[]) {
 #endif
 	SDL_ShowWindow(emulator.window);
 	SDL_RaiseWindow(emulator.window);
+	// Mobile systems may kill a background process without warning, so save
+	// as soon as the lifecycle event is queued.
+	SDL_EventFilter flush_on_suspend = [](void* userdata, SDL_Event* e) -> int {
+		if (e->type == SDL_APP_WILLENTERBACKGROUND || e->type == SDL_APP_TERMINATING)
+			static_cast<Emulator*>(userdata)->FlushPersistentState();
+		return 1;
+	};
+	SDL_AddEventWatch(flush_on_suspend, &emulator);
 
 #if defined(_WIN32) || defined(__ANDROID__)
 	LoadPlugins();
@@ -656,6 +667,9 @@ int main(int argc, char* argv[]) {
 		SDL_Event event{};
 		busy = false;
 		DiscordRPC::Update();
+#ifdef __ANDROID__
+		SystemDialogs::RunPending();
+#endif
 		// [Perf fix — 2026-09-03 13:44 GMT+7] Was SDL_PollEvent() + continue — spins this thread at 100% of
 		// a CPU core with no delay whenever there's nothing to do, since
 		// PollEvent returns immediately either way. WaitEventTimeout
@@ -775,6 +789,10 @@ int main(int argc, char* argv[]) {
 			continue;
 		}
 		switch (event.type) {
+		case SDL_QUIT:
+			emulator.Shutdown();
+			emulator.FlushPersistentState();
+			std::exit(0);
 		case SDL_WINDOWEVENT:
 			switch (event.window.event) {
 			case SDL_WINDOWEVENT_CLOSE:
@@ -787,6 +805,7 @@ int main(int argc, char* argv[]) {
 					break;
 				}
 				emulator.Shutdown();
+				emulator.FlushPersistentState();
 				std::exit(0);
 				break;
 			case SDL_WINDOWEVENT_RESIZED:
@@ -832,6 +851,7 @@ int main(int argc, char* argv[]) {
 			break;
 		}
 	}
+	SDL_DelEventWatch(flush_on_suspend, &emulator);
 	running = false;
 	if (t3.joinable()) {
 		t3.join();
@@ -849,6 +869,13 @@ int main(int argc, char* argv[]) {
 			// new model already set, instead of falling through to
 			// sui_loop() or exiting.
 			argv_map["model"] = std::move(nextModel);
+			// Tear the debugger down while the emulator is still alive; the
+			// next iteration builds a new one.
+			if (guiCreated)
+				gui_reset();
+			bg_txt = nullptr;
+			SDL_FreeSurface(background);
+			background = nullptr;
 			continue;
 		}
 	}
@@ -868,9 +895,6 @@ int main(int argc, char* argv[]) {
 #include <thread>
 #include <atomic>
 
-static std::atomic<bool> is_in_background(false);
-static std::thread* background_timer_thread = nullptr;
-static std::atomic<bool> exit_timer_thread(false);
 
 // ---- iOS File/Folder Dialog Callbacks ----
 // These C functions are called by IOSNativeBridge.mm (Objective-C side)
@@ -938,46 +962,10 @@ extern "C" void onExportFailed() {
 extern "C" void onAppCreate() {
 }
 
-extern "C" void onAppResume() {
-    is_in_background.store(false);
-}
-
-extern "C" void onAppPause() {
-}
-
-extern "C" void onAppBackground() {
-    is_in_background.store(true);
-    if (background_timer_thread) {
-        exit_timer_thread.store(true);
-        background_timer_thread->join();
-        delete background_timer_thread;
-        background_timer_thread = nullptr;
-    }
-    
-    exit_timer_thread.store(false);
-    background_timer_thread = new std::thread([]() {
-        for (int i = 0; i < 300; ++i) { // 5 minutes
-            if (exit_timer_thread.load()) return;
-            std::this_thread::sleep_for(std::chrono::seconds(1));
-            if (!is_in_background.load()) return;
-        }
-        
-        if (is_in_background.load() && !exit_timer_thread.load()) {
-            exit(0);
-        }
-    });
-}
-
-extern "C" void onAppForeground() {
-    is_in_background.store(false);
-    if (background_timer_thread) {
-        exit_timer_thread.store(true);
-        background_timer_thread->join();
-        delete background_timer_thread;
-        background_timer_thread = nullptr;
-    }
-}
-
-extern "C" void onAppTerminate() {
-}
+// Saving on suspend is handled by the SDL event watch in main().
+extern "C" void onAppResume() {}
+extern "C" void onAppPause() {}
+extern "C" void onAppBackground() {}
+extern "C" void onAppForeground() {}
+extern "C" void onAppTerminate() {}
 #endif

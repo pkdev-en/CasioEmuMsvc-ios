@@ -70,6 +70,7 @@ namespace casioemu {
 				LSCLKTick, HSCLKTick, SYSCLKTick, OSCLKTick, LTBCReset, HTBCReset,
 				tiKey, tiDiagMode, SegmentAccess, remap);
 		}
+		void ReadChipsetState(std::istream& is);
 		void RaiseSoftware(size_t index);
 
 		void ConstructPeripherals();
@@ -208,6 +209,7 @@ namespace casioemu {
 		void SaveStateAll(std::ostream& os);
 		void LoadStateAll(std::istream& is);
 		void PersistEpsRam();
+		void FlushPersistentState();
 		bool ReloadRom(std::string& error);
 		bool WriteTiCode(size_t address, std::span<const uint8_t> bytes);
 		std::function<void()> on_rom_changed;

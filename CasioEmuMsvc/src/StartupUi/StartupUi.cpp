@@ -2345,6 +2345,9 @@ StartupSelection sui_loop() {
 				needs_render = true;
 			}
 			HandlePotentialShortcutLaunch(event, ui);
+#ifdef __ANDROID__
+			SystemDialogs::RunPending();
+#endif
 			while (SDL_PollEvent(&event)) {
 				HandleStartupEvent(event);
 				if (event.type == SDL_QUIT) {

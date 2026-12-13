@@ -106,15 +106,32 @@ std::string NewSessionId() {
     return stream.str();
 }
 
+// "host" or "host:port" must name the loopback interface exactly.
+bool IsLoopbackAuthority(const std::string& authority) {
+    for (const std::string host : {"127.0.0.1", "localhost", "[::1]"}) {
+        if (!authority.starts_with(host))
+            continue;
+        const auto rest = authority.substr(host.size());
+        if (rest.empty())
+            return true;
+        return rest.size() > 1 && rest[0] == ':'
+            && rest.find_first_not_of("0123456789", 1) == std::string::npos;
+    }
+    return false;
+}
+
 bool IsAllowedOrigin(const httplib::Request& req) {
+    // The Host check blocks DNS rebinding.
+    if (req.has_header("Host") && !IsLoopbackAuthority(req.get_header_value("Host")))
+        return false;
     if (!req.has_header("Origin"))
         return true;
     const auto origin = req.get_header_value("Origin");
-    return origin == "null"
-        || origin.starts_with("http://127.0.0.1")
-        || origin.starts_with("https://127.0.0.1")
-        || origin.starts_with("http://localhost")
-        || origin.starts_with("https://localhost");
+    for (const std::string scheme : {"http://", "https://"}) {
+        if (origin.starts_with(scheme))
+            return IsLoopbackAuthority(origin.substr(scheme.size()));
+    }
+    return false;
 }
 
 bool CheckOrigin(const httplib::Request& req, httplib::Response& res) {

@@ -1,4 +1,5 @@
 #include "Emulator.hpp"
+#include "Ext/AtomicFile.h"
 #include "Chipset/T4xCore.hpp"
 #include "Chipset/Chipset.hpp"
 #include "Logger.hpp"
@@ -335,26 +336,14 @@ namespace casioemu {
 						if (!Paused)
 							Tick();
 					}
+					if (Paused)
+						SDL_Delay(5);
 				}
 				});
-			SDL_AddTimer(
-				25,
-				[](Uint32 interval, void* param) -> Uint32 {
-					auto emu = ((Emulator*)param);
-					emu->chipset.EmulatorTick();
-					return interval;
-				},
-				this);
+			emulator_tick_task.Start(25, [this] { chipset.EmulatorTick(); });
 		}
 		if (!ModelDefinition.real_hardware && limit_spd) {
-			SDL_AddTimer(
-				25,
-				[](Uint32 interval, void* param) -> Uint32 {
-					auto emu = ((Emulator*)param);
-					emu->chipset.EmulatorTick();
-					return interval;
-				},
-				this);
+			emulator_tick_task.Start(25, [this] { chipset.EmulatorTick(); });
 		}
 		#endif
 
@@ -491,26 +480,14 @@ namespace casioemu {
 							if (!Paused)
 								Tick();
 						}
+						if (Paused)
+							SDL_Delay(5);
 					}
 					});
-				SDL_AddTimer(
-					25,
-					[](Uint32 interval, void* param) -> Uint32 {
-						auto emu = ((Emulator*)param);
-						emu->chipset.EmulatorTick();
-						return interval;
-					},
-					this);
+				emulator_tick_task.Start(25, [this] { chipset.EmulatorTick(); });
 			}
 			if (!ModelDefinition.real_hardware && limit_spd) {
-				SDL_AddTimer(
-					25,
-					[](Uint32 interval, void* param) -> Uint32 {
-						auto emu = ((Emulator*)param);
-						emu->chipset.EmulatorTick();
-						return interval;
-					},
-					this);
+				emulator_tick_task.Start(25, [this] { chipset.EmulatorTick(); });
 			}
 		#endif
 
@@ -522,6 +499,8 @@ namespace casioemu {
 	}
 
 	Emulator::~Emulator() {
+		emulator_tick_task.Stop();
+		running = false;
 		if (!headless) {
 			if (tick_thread && tick_thread->joinable())
 				tick_thread->join();
@@ -645,13 +624,18 @@ namespace casioemu {
 	}
 
 	void Emulator::WriteModelSessionResource(const std::string& name, const std::vector<std::uint8_t>& data) {
+		const std::lock_guard write_lock(resource_write_mutex);
 		if (model_resources) {
 			model_resources->WriteSession(name, data);
 			return;
 		}
-		std::ofstream stream(GetModelFilePath(name), std::ios::binary);
-		if (!stream || !stream.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size())))
+		if (!WriteFileAtomic(GetModelFilePath(name), data.data(), data.size()))
 			throw std::runtime_error("Cannot write model resource: " + name);
+	}
+
+	void Emulator::FlushPersistentState() {
+		const std::lock_guard execution_lock(access_mx);
+		chipset.FlushPersistentState();
 	}
 
 	void Emulator::TimerCallback() {
@@ -832,12 +816,12 @@ namespace casioemu {
 			float sR = getSafeRight();
 			int safeW = w - (int)(sL + sR);
 			int safeH = h - (int)(sT + sB);
-			auto wf2 = (double)safeW / interface_background.src.w;
-			auto hf2 = (double)safeH / interface_background.src.h;
+			auto wf2 = (double)safeW / dest.w;
+			auto hf2 = (double)safeH / dest.h;
 			auto uf2 = std::min(wf2, hf2);
 			SDL_Rect safeDest{};
-			safeDest.w = (int)(interface_background.src.w * uf2);
-			safeDest.h = (int)(interface_background.src.h * uf2);
+			safeDest.w = (int)(dest.w * uf2);
+			safeDest.h = (int)(dest.h * uf2);
 			safeDest.x = (int)sL + (safeW - safeDest.w) / 2;
 			safeDest.y = (int)sT + (safeH - safeDest.h) / 2;
 			SDL_RenderCopy(renderer, tx, nullptr, &safeDest);

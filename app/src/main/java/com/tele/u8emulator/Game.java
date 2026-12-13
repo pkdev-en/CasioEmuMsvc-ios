@@ -425,6 +425,24 @@ public class Game extends SDLActivity {
             Log.e(TAG, "Failed to extract locales: " + e.getMessage());
         }
     }
+    // A plugin runs inside this process, so the user must approve each package + signer once.
+    private static boolean isPluginApproved(Game activity, String packageName) throws Exception {
+        @SuppressWarnings("deprecation")
+        PackageInfo info = activity.getPackageManager().getPackageInfo(packageName, PackageManager.GET_SIGNATURES);
+        byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(info.signatures[0].toByteArray());
+        String key = packageName + ":" + android.util.Base64.encodeToString(digest, android.util.Base64.NO_WRAP);
+        android.content.SharedPreferences prefs = activity.getSharedPreferences("approved_plugins", Context.MODE_PRIVATE);
+        if (prefs.getBoolean(key, false)) return true;
+        activity.runOnUiThread(() -> new AlertDialog.Builder(activity)
+                .setTitle("Allow plugin?")
+                .setMessage(packageName + " wants to run code inside the emulator. Allow only plugins you trust. "
+                        + "It will load after you restart the app.")
+                .setPositiveButton("Allow", (d, w) -> prefs.edit().putBoolean(key, true).apply())
+                .setNegativeButton("Deny", null)
+                .show());
+        return false;
+    }
     public static void checkAndExtractPluginAssets() {
         Game activity = (Game) SDLActivity.mSingleton;
         PackageManager pm = activity.getPackageManager();
@@ -435,12 +453,15 @@ public class Game extends SDLActivity {
         File loadOrderFile = new File(pluginsDir, "load_order.txt");
         if (loadOrderFile.exists()) loadOrderFile.delete();
         File infoFile = new File(pluginsDir, "plugins_info.txt");
+        File[] stale = pluginsDir.listFiles((dir, name) -> name.endsWith(".so"));
+        if (stale != null) for (File f : stale) f.delete();
         LinkedHashSet<String> loadOrder = new LinkedHashSet<>();
         StringBuilder infoBuilder = new StringBuilder();
         for (ResolveInfo info : resolveInfos) {
             try {
                 ApplicationInfo appInfo = pm.getApplicationInfo(info.activityInfo.packageName, PackageManager.GET_META_DATA);
                 Bundle metaData = appInfo.metaData;
+                if (!isPluginApproved(activity, appInfo.packageName)) continue;
                 ZipFile zipFile = new ZipFile(appInfo.sourceDir);
                 String targetAbi = Build.SUPPORTED_ABIS[0];
                 String libPrefix = "lib/" + targetAbi + "/";

@@ -130,6 +130,10 @@ void SystemDialogs::SaveFolderDialog(std::function<void(std::filesystem::path)> 
 #include <SDL.h>
 #include <SDL_system.h>
 #include <fstream>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
 
 // Initialize static members
 std::function<void(std::filesystem::path)> SystemDialogs::fileOpenCallback;
@@ -278,66 +282,74 @@ void SystemDialogs::SaveFolderDialog(std::function<void(std::filesystem::path)> 
     env->DeleteLocalRef(activity);
 }
 
+static std::mutex pendingMutex;
+static std::vector<std::function<void()>> pending;
+
+void SystemDialogs::Post(std::function<void()> work) {
+    const std::lock_guard lock(pendingMutex);
+    pending.push_back(std::move(work));
+}
+
+void SystemDialogs::RunPending() {
+    std::vector<std::function<void()>> work;
+    {
+        const std::lock_guard lock(pendingMutex);
+        work.swap(pending);
+    }
+    for (auto& item : work) item();
+}
+
+static std::string CopyString(JNIEnv* env, jstring value) {
+    const char* chars = env->GetStringUTFChars(value, nullptr);
+    std::string copy = chars ? chars : "";
+    if (chars) env->ReleaseStringUTFChars(value, chars);
+    return copy;
+}
+
+static void PostPath(std::function<void(std::filesystem::path)>& slot, std::string path) {
+    SystemDialogs::Post([&slot, path = std::move(path)] {
+        if (auto callback = std::exchange(slot, nullptr)) callback(std::filesystem::path(path));
+    });
+}
+
 // JNI callbacks
 extern "C" {
     JNIEXPORT void JNICALL Java_com_tele_u8emulator_Game_onFileSelected(JNIEnv* env, jclass clazz, jstring path, jbyteArray data) {
-        if (SystemDialogs::fileOpenCallback) {
-            const char* cPath = env->GetStringUTFChars(path, nullptr);
-            jbyte* bytes = env->GetByteArrayElements(data, nullptr);
-            jsize length = env->GetArrayLength(data);
-            if (bytes == nullptr || length == 0) {
-                SDL_Log("Error: Received empty or null data");
-                if (bytes) env->ReleaseByteArrayElements(data, bytes, JNI_ABORT);
-                if (cPath) env->ReleaseStringUTFChars(path, cPath);
-                return;
-            }
-            std::vector<unsigned char> fileData(bytes, bytes + length);
-            std::filesystem::path tempDir = "./tmp";
-            std::filesystem::create_directories(tempDir);
-            std::filesystem::path fileName = std::filesystem::path(cPath).filename();
-            std::filesystem::path tempPath = tempDir / fileName;
+        const jsize length = env->GetArrayLength(data);
+        if (length == 0) {
+            SDL_Log("Error: Received empty data");
+            return;
+        }
+        std::vector<unsigned char> fileData(length);
+        env->GetByteArrayRegion(data, 0, length, reinterpret_cast<jbyte*>(fileData.data()));
+        SystemDialogs::Post([name = CopyString(env, path), fileData = std::move(fileData)] {
+            auto callback = std::exchange(SystemDialogs::fileOpenCallback, nullptr);
+            if (!callback) return;
             try {
-                std::ofstream test(tempPath, std::ios::binary);
-                if (!test) {
-                    throw std::runtime_error("Cannot create temp file for writing");
-                }
-                test.close();
-                WriteFile(tempPath, fileData);
-                SDL_Log("Successfully wrote temp file: %s", tempPath.string().c_str());
-                SDL_Log("File size: %zu bytes", fileData.size());
-                SystemDialogs::fileOpenCallback(tempPath);
+                const std::filesystem::path tempDir = "./tmp";
+                std::filesystem::create_directories(tempDir);
+                const auto tempPath = tempDir / std::filesystem::path(name).filename();
+                std::ofstream out(tempPath, std::ios::binary);
+                out.write(reinterpret_cast<const char*>(fileData.data()), static_cast<std::streamsize>(fileData.size()));
+                out.close();
+                if (!out) throw std::runtime_error("Cannot write temp file");
+                callback(tempPath);
                 std::error_code ec;
                 std::filesystem::remove(tempPath, ec);
-                if(ec) {
-                    SDL_Log("Failed to remove temp file: %s", ec.message().c_str());
-                }
                 std::filesystem::remove(tempDir, ec);
-                if(ec) {
-                    SDL_Log("Failed to remove temp directory: %s", ec.message().c_str());
-                }
             }
             catch (const std::exception& e) {
-                SDL_Log("Failed to write temp file: %s", e.what());
+                SDL_Log("Failed to import file: %s", e.what());
             }
-            env->ReleaseByteArrayElements(data, bytes, JNI_ABORT);
-            env->ReleaseStringUTFChars(path, cPath);
-        }
+        });
     }
 
     JNIEXPORT void JNICALL Java_com_tele_u8emulator_Game_onFolderSelected(JNIEnv* env, jclass clazz, jstring path) {
-        if (SystemDialogs::folderOpenCallback) {
-            const char* cPath = env->GetStringUTFChars(path, nullptr);
-            SystemDialogs::folderOpenCallback(std::filesystem::path(cPath));
-            env->ReleaseStringUTFChars(path, cPath);
-        }
+        PostPath(SystemDialogs::folderOpenCallback, CopyString(env, path));
     }
 
     JNIEXPORT void JNICALL Java_com_tele_u8emulator_Game_onFolderSaved(JNIEnv* env, jclass clazz, jstring path) {
-        if (SystemDialogs::folderSaveCallback) {
-            const char* cPath = env->GetStringUTFChars(path, nullptr);
-            SystemDialogs::folderSaveCallback(std::filesystem::path(cPath));
-            env->ReleaseStringUTFChars(path, cPath);
-        }
+        PostPath(SystemDialogs::folderSaveCallback, CopyString(env, path));
     }
 
     JNIEXPORT void JNICALL Java_com_tele_u8emulator_Game_onExportFailed(JNIEnv* env, jclass clazz) {
@@ -345,11 +357,7 @@ extern "C" {
     }
 
     JNIEXPORT void JNICALL Java_com_tele_u8emulator_Game_onFileSaved(JNIEnv* env, jclass clazz, jstring uri) {
-        if (SystemDialogs::fileSaveCallback) {
-            const char* cUri = env->GetStringUTFChars(uri, nullptr);
-            SystemDialogs::fileSaveCallback(std::filesystem::path(cUri));
-            env->ReleaseStringUTFChars(uri, cUri);
-        }
+        PostPath(SystemDialogs::fileSaveCallback, CopyString(env, uri));
     }
     JNIEXPORT void JNICALL Java_com_tele_u8emulator_Game_onImportFailed(JNIEnv* env, jclass clazz) { SDL_Log("Import failed"); }
 }

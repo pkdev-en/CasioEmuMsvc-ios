@@ -14,4 +14,9 @@ public:
     static std::function<void(std::filesystem::path)> fileSaveCallback;
     static std::function<void(std::filesystem::path)> folderOpenCallback;
     static std::function<void(std::filesystem::path)> folderSaveCallback;
+#ifdef __ANDROID__
+    // Java delivers results on the UI thread; they run on the SDL thread.
+    static void Post(std::function<void()> work);
+    static void RunPending();
+#endif
 };

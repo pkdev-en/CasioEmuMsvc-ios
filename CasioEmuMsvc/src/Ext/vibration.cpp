@@ -10,47 +10,17 @@ bool setting_DisableVibration = false;
 void Vibration::vibrate(long milliseconds) {
 	if (setting_DisableVibration)
 		return;
-    // 鑾峰彇JNI鐜
-    JNIEnv* env = (JNIEnv*)SDL_AndroidGetJNIEnv();
-    if (env == NULL) {
-        return;
-    }
-
-    // 鑾峰彇SDLActivity绫?
-    jclass activityClass = env->FindClass("com/tele/u8emulator/Game");
-    if (activityClass == NULL) {
-        return;
-    }
-
-    // 鑾峰彇nativeVibrate闈欐€佹柟娉曠殑ID
-    jmethodID vibrateMethod = env->GetStaticMethodID(activityClass, "nativeVibrate", "(J)V");
-    if (vibrateMethod == NULL) {
-        return;
-    }
-
-    // 璋冪敤nativeVibrate闈欐€佹柟娉?
-    env->CallStaticVoidMethod(activityClass, vibrateMethod, (jlong)milliseconds);
-}
-
-
-extern "C"
-{
-	JNIEXPORT void JNICALL Java_com_tele_u8emulator_Game_nativeVibrate(JNIEnv* env, jclass cls, jlong milliseconds) {
-		// 鑾峰彇SDLActivity绫?
-		jclass activityClass = env->FindClass("com/tele/u8emulator/Game");
-		if (activityClass == NULL) {
-			return;
-		}
-
-		// 鑾峰彇nativeVibrate闈欐€佹柟娉曠殑ID
-		jmethodID vibrateMethod = env->GetStaticMethodID(activityClass, "nativeVibrate", "(J)V");
-		if (vibrateMethod == NULL) {
-			return;
-		}
-
-		// 璋冪敤nativeVibrate闈欐€佹柟娉?
-		env->CallStaticVoidMethod(activityClass, vibrateMethod, milliseconds);
-	}
+	JNIEnv* env = (JNIEnv*)SDL_AndroidGetJNIEnv();
+	if (!env)
+		return;
+	jclass activityClass = env->FindClass("com/tele/u8emulator/Game");
+	if (!activityClass)
+		return;
+	jmethodID vibrateMethod = env->GetStaticMethodID(activityClass, "nativeVibrate", "(J)V");
+	if (vibrateMethod)
+		env->CallStaticVoidMethod(activityClass, vibrateMethod, (jlong)milliseconds);
+	// The SDL thread never returns to Java, so local refs must be freed here.
+	env->DeleteLocalRef(activityClass);
 }
 #elif defined(__IOS__)
 #include "IOSNativeBridge.h"

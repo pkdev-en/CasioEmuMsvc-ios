@@ -297,7 +297,6 @@ jobs:
         cmake --build build --config Release --parallel 6
 
     - name: Create .ipa
-      if: always()
       run: |
         set -e
         APP=$(find build -type d -name "*.app" | head -n 1)
@@ -306,7 +305,7 @@ jobs:
           | grep -Eo '"[^"]+"' | head -n 1 | tr -d '"' || true)
         [ -z "$IDENTITY" ] && IDENTITY="-"
         echo "Signing with: $IDENTITY"
-        /usr/bin/codesign --force --sign "$IDENTITY" "$APP" || true
+        /usr/bin/codesign --force --sign "$IDENTITY" "$APP"
         mkdir -p build/Payload
         cp -R "$APP" build/Payload/
         cd build && zip -r CasioEmuMsvc.ipa Payload
@@ -318,7 +317,6 @@ jobs:
         find . -name "CMakeOutput.log" -exec cat {} \;
 
     - name: Upload artifact (iOS)
-      if: always()
       uses: actions/upload-artifact@v7
       with:
         path: build/CasioEmuMsvc.ipa

@@ -79,6 +79,7 @@ private:
     // Write/read a set of nodes (used for both single and batch export).
     static void WriteNodes(std::ostream& os, const std::vector<SnapshotNode>& nodes);
     static std::vector<SnapshotNode> ReadNodes(std::istream& is);
+    static void WriteNodesAtomic(const std::filesystem::path& path, const std::vector<SnapshotNode>& nodes);
 
     // Collect a subtree recursively.
     std::vector<SnapshotNode> CollectSubtree(uint32_t rootId) const;

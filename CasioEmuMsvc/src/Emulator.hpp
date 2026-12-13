@@ -14,6 +14,7 @@
 #include <queue>
 #include <thread>
 
+#include "Ext/PeriodicTask.h"
 #include "ModelInfo.h"
 #include "ModelResourceStore.h"
 #include "QrCode.h"
@@ -57,7 +58,9 @@ namespace casioemu {
 		 * thread); keep it atomic to avoid a data race. */
 		std::atomic<Uint64> frame_cycle_remainder{0};
 		std::atomic<Uint64> eps_timer1_cycle_remainder{0};
-		bool running;
+		std::atomic<bool> running;
+		PeriodicTask emulator_tick_task;
+		std::mutex resource_write_mutex;
 		std::atomic<bool> Paused;
 		bool headless = false;
 		std::atomic<bool> m_step_requested;
@@ -143,6 +146,7 @@ namespace casioemu {
 		bool Running();
 		void HandleMemoryError();
 		void Shutdown();
+		void FlushPersistentState();
 		void Tick();
 		/**
 		 * Called when SDL_WINDOWEVENT_EXPOSED event is received. Does not re-frame.

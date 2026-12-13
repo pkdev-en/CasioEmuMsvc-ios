@@ -30,6 +30,7 @@ namespace casioemu {
 		Peripheral(Emulator& emulator) : emulator(emulator) {}
 		virtual void Initialise() {}
 		virtual void Uninitialise() {}
+		virtual void Persist() {} // flush battery-backed data to disk
 		virtual void Tick() {}
 		virtual void TickAfterInterrupts() {}
 		virtual void Frame() {}
